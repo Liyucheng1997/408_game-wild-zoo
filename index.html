@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>野趣动物园 · Wild Zoo</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="view"></div>
+
+    <div id="hud" class="hidden">
+      <div class="tl">
+        <div class="card stats">
+          <div class="zname" id="zname">野趣动物园</div>
+          <div class="stat-row">
+            <div class="stat" title="资金"><span class="k">资金</span><span class="v tabular" id="sMoney">$0</span></div>
+            <div class="stat" title="保育点数：用于领养珍稀动物，可通过繁殖、放归、科普获得"><span class="k">保育点数</span><span class="v tabular" id="sCC">0</span></div>
+            <div class="stat"><span class="k">游客</span><span class="v tabular" id="sGuests">0</span></div>
+            <div class="stat stat-click" id="sRatingBox" title="点击查看评级详情"><span class="k">评级</span><span class="v" id="sRating"></span></div>
+          </div>
+        </div>
+        <div class="card mission" id="mission"></div>
+      </div>
+
+      <div class="tc card clock">
+        <div class="clock-t"><span id="clockIcon">☀️</span><span class="tabular" id="clock">第 1 天 · 08:00</span></div>
+        <div class="seg" id="speed">
+          <button data-s="0" title="暂停 (空格)">❚❚</button>
+          <button data-s="1" title="正常 (1)">▶</button>
+          <button data-s="2" title="快速 (2)">▶▶</button>
+          <button data-s="4" title="极速 (3)">▶▶▶</button>
+        </div>
+      </div>
+
+      <div class="tr">
+        <button class="btn btn-panel" id="bManage">管理</button>
+        <button class="btn btn-panel" id="bSave">保存</button>
+        <button class="btn btn-panel icon" id="bHelp" title="帮助">?</button>
+      </div>
+
+      <div id="toasts"></div>
+      <div id="inspector" class="card hidden"></div>
+      <div id="palette" class="card hidden"></div>
+      <div id="toolbar" class="card"></div>
+    </div>
+
+    <div id="tooltip"></div>
+    <div id="modal" class="hidden"><div class="mcard" id="mcard"></div></div>
+
+    <div id="start">
+      <div class="start-card">
+        <div class="logo">🦁</div>
+        <h1>野趣动物园</h1>
+        <p class="sub">建造栖息地、照料动物、吸引游客——打造世界一流的动物园</p>
+        <div class="start-btns">
+          <button class="btn btn-primary btn-lg" id="bContinue">继续游戏</button>
+          <button class="btn btn-lg" id="bNew">新游戏</button>
+        </div>
+        <div class="keys">
+          <span><kbd>W A S D</kbd> 平移</span><span><kbd>Q E</kbd> 旋转</span><span><kbd>滚轮</kbd> 缩放</span><span><kbd>右键拖拽</kbd> 转动视角</span>
+        </div>
+      </div>
+    </div>
+    <div id="loading"><div class="spinner"></div><div id="loadMsg">正在生成动物模型…</div></div>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
