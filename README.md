@@ -1,5 +1,7 @@
 # 野趣动物园 · Wild Zoo
 
+**在线体验：** https://liyucheng1997.github.io/408_game-wild-zoo/
+
 参照《动物园之星》(Planet Zoo) 的 3D 动物园经营游戏，基于 Three.js + Vite，所有模型均为程序化生成，无外部美术资源。
 
 ## 运行
