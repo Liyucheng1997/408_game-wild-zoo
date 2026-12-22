@@ -1,5 +1,6 @@
 // 员工：饲养员补给食槽/饮水槽并清理粪便；清洁工清扫垃圾
-import { buildHuman, animateHuman, randomLook, disposeHuman } from '../models/human.js';
+import { buildHuman, animateHuman, randomLook, disposeHuman, setHumanLod } from '../sculpt/human.js';
+import { ILLS } from '../data/defs.js';
 import { G, newId, notify } from '../game/state.js';
 import { W } from '../world/world.js';
 import { grid, N, idx, tileX, tileZ, toI, toJ, routeTo, bfs, isWater } from '../core/grid.js';
@@ -17,6 +18,7 @@ export class Staff {
     this.seed = o.seed ?? Math.floor(R() * 1e6);
     this.name = o.name ?? SURNAMES[Math.floor(R() * SURNAMES.length)] + GIVEN[Math.floor(R() * GIVEN.length)];
     this.rig = buildHuman(randomLook(this.seed, role), 1);
+    this.kind = 'staff';
     this.rig.root.userData.entity = this;
     this.tile = ENTRANCE[0];
     this.x = tileX(this.tile % N);
@@ -28,7 +30,7 @@ export class Staff {
     this.task = '待命';
     this.mode = 'idle';
     this.speed = 1.7;
-    this.emote = new Emote(this.rig.root, 2.3);
+    this.emote = new Emote(this.rig.root, 1.85);
     W.scene.add(this.rig.root);
   }
   get def() { return STAFF[this.role]; }
@@ -79,18 +81,36 @@ export class Staff {
       pts.push([(tileX(last % N) + tileX(b.i)) / 2, (tileZ((last / N) | 0) + tileZ(b.j)) / 2, last]);
       this.walk(pts);
       at = last;
-      this.work(2.5, () => { b.level = 100; updateLevel(b); this.emote.show(b.type === 'feeder' ? '🥩' : '💧', 2); }, '补充');
+      this.work(2.5, () => { b.level = 100; updateLevel(b); this.emote.show(b.type === 'feeder' ? 'food' : 'drop', 2); }, '补充');
     }
     if (h.poops.length) {
       const mid = idx(Math.round((h.i0 + h.i1) / 2), Math.round((h.j0 + h.j1) / 2));
       const r = passable(mid) ? bfs(at, mid, passable) : null;
       if (r) { this.walk(r.map((k) => [tileX(k % N), tileZ((k / N) | 0), k])); at = mid; }
-      this.work(3, () => { cleanPoops(h); this.emote.show('🧹', 2); }, '清扫');
+      this.work(3, () => { cleanPoops(h); this.emote.show('broom', 2); }, '清扫');
     }
     const back = bfs(at, inK, passable);
     if (back) this.walk(back.map((k) => [tileX(k % N), tileZ((k / N) | 0), k]));
     this.walk([[tileX(h.gate.oi), tileZ(h.gate.oj), outK]]);
     this.steps.push({ t: 'set', fn: () => { if (h.keeper === this.id) h.keeper = null; this.task = '待命'; } });
+    return true;
+  }
+
+  findVetTask() {
+    const a = G.animals.find((q) => q.sick && !q.vetBy && q.habitat()?.gate);
+    if (!a) return false;
+    const h = a.habitat(), outK = idx(h.gate.oi, h.gate.oj), p = this.pathPts(this.tile, outK);
+    if (!p) return false;
+    a.vetBy = this.id; this.task = `前去诊治 ${a.name}`; this.walk(p);
+    this.work(6, () => { a.vetBy = null; if (!a.sick || a.gone) return; if (Math.random() < 0.78) { const n = ILLS[a.sick.k].name; a.sick = null; G.stats.cured++; a.emote.show('heart', 3); notify(`${this.name} 治好了 ${a.name} 的${n}`, 'vet', 'good', a); } else notify(`${this.name} 没查出 ${a.name} 的病因，需要你亲自看看`, 'vet', 'info', a); }, '诊治');
+    this.steps.push({ t: 'set', fn: () => { a.vetBy = null; this.task = '待命'; } });
+    return true;
+  }
+  findGuideTask() {
+    const hs = G.habitats.filter((h) => h.view.length && h.stats?.animals.length); if (!hs.length || G.hour < 8 || G.hour > 18) return false;
+    const h = hs[Math.floor(Math.random() * hs.length)], v = h.view[Math.floor(Math.random() * h.view.length)], p = this.pathPts(this.tile, v); if (!p) return false;
+    this.task = `在「${h.name}」讲解`; this.walk(p);
+    this.steps.push({ t: 'talk', dur: 22, h }); this.steps.push({ t: 'set', fn: () => { this.task = '待命'; } });
     return true;
   }
 
@@ -136,7 +156,7 @@ export class Staff {
         if (this.timer <= 0) {
           this.timer = 2;
           if (!grid.path[this.tile] && grid.hab[this.tile] < 0) { this.tile = ENTRANCE[0]; this.x = tileX(31); this.z = tileZ(N - 1); }
-          const ok = this.role === 'keeper' ? this.findKeeperTask() : this.findJanitorTask();
+          const ok = this.role === 'keeper' ? this.findKeeperTask() : this.role === 'vet' ? this.findVetTask() : this.role === 'guide' ? this.findGuideTask() : this.findJanitorTask();
           if (!ok && Math.random() < 0.5) this.wander();
         }
       }
@@ -162,11 +182,17 @@ export class Staff {
         this.mode = 'work';
         c.dur -= dt;
         if (c.dur <= 0) { c.fn(); this.cur = null; }
+      } else if (c.t === 'talk') {
+        this.mode = 'talk'; c.dur -= dt; this.rig.talking = true;
+        this.gt = (this.gt || 0) - dt;
+        if (this.gt <= 0) { this.gt = 3; let n = 0; for (const g of G.guests) if (Math.hypot(g.x - this.x, g.z - this.z) < 7) { g.happy = Math.min(100, g.happy + 1.2); n++; } if (n) { G.cc += 0.05 * Math.min(6, n); if (Math.random() < 0.3) this.emote.show('mic', 2); } }
+        if (c.dur <= 0) { this.cur = null; this.rig.talking = false; }
       } else if (c.t === 'set') { c.fn(); this.cur = null; }
     }
     const r = this.rig.root;
-    r.position.set(this.x, 0.1, this.z);
+    r.position.set(this.x, 0.01, this.z);
     r.rotation.y = this.heading;
+    const c0 = W.camera.position; setHumanLod(this.rig, Math.hypot(c0.x - this.x, c0.y, c0.z - this.z));
     animateHuman(this.rig, this.mode === 'walk' ? this.speed : 0, dt, this.mode, G.time + this.id);
     this.emote.update(dt);
   }

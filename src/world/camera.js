@@ -17,9 +17,10 @@ export class CameraRig {
     this.follow = null;
     this.enabled = true;
     this.autoOrbit = false;
+    this.on = () => this.enabled;
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
-      if (e.button === 2 || e.button === 1) {
+      if (this.enabled && (e.button === 2 || e.button === 1)) {
         this.drag = { b: e.button, x: e.clientX, y: e.clientY };
         dom.setPointerCapture(e.pointerId);
       }
@@ -30,7 +31,7 @@ export class CameraRig {
       this.drag.x = e.clientX; this.drag.y = e.clientY;
       if (this.drag.b === 2 && !e.shiftKey) {
         this.goal.yaw -= dx * 0.006;
-        this.goal.pitch = clamp(this.goal.pitch + dy * 0.004, 0.25, 1.45);
+        this.goal.pitch = clamp(this.goal.pitch + dy * 0.004, 0.10, 1.45);
       } else {
         const k = this.dist * 0.0022;
         this.pan(-dx * k, -dy * k);
@@ -39,7 +40,8 @@ export class CameraRig {
     dom.addEventListener('pointerup', (e) => { if (this.drag && (e.button === this.drag.b)) this.drag = null; });
     dom.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.goal.dist = clamp(this.goal.dist * (1 + Math.sign(e.deltaY) * 0.12), 6, 140);
+      if (!this.enabled) return;
+      this.goal.dist = clamp(this.goal.dist * (1 + Math.sign(e.deltaY) * 0.12), 4, 120);
     }, { passive: false });
     window.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT') return;
@@ -63,6 +65,8 @@ export class CameraRig {
     this.goal.x = x; this.goal.z = z;
     if (dist) this.goal.dist = dist;
   }
+  // 直接跳到某个机位
+  snap(x, z, dist, pitch, yaw) { this.follow = null; Object.assign(this.goal, { x, z, dist, pitch, yaw: yaw ?? this.goal.yaw }); this.target.set(x, 0, z); this.dist = dist * 0.8; this.pitch = pitch; this.yaw = this.goal.yaw; }
   update(dt) {
     if (this.enabled) {
       const sp = this.dist * 0.9 * dt;
@@ -88,7 +92,7 @@ export class CameraRig {
     this.yaw = lerp(this.yaw, this.goal.yaw, k);
     this.pitch = lerp(this.pitch, this.goal.pitch, k);
     this.dist = lerp(this.dist, this.goal.dist, k);
-    const ty = this.follow ? 1 : 0;
+    const ty = this.follow ? 1 : clamp((9 - this.dist) * 0.18, 0, 1);
     this.target.y = lerp(this.target.y, ty, k);
     const cp = Math.cos(this.pitch), sp2 = Math.sin(this.pitch);
     this.cam.position.set(
@@ -96,6 +100,7 @@ export class CameraRig {
       this.target.y + sp2 * this.dist,
       this.target.z + Math.cos(this.yaw) * cp * this.dist,
     );
+    this.cam.position.y = Math.max(0.5, this.cam.position.y);
     this.cam.lookAt(this.target);
   }
 }

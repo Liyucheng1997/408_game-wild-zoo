@@ -2,8 +2,10 @@
 import * as THREE from 'three';
 import { grid, N, TILE, HALF, idx, inB, tileX, tileZ, toI, toJ, DIRS, T, TERRAIN_KEYS, isWater } from '../core/grid.js';
 import { G, newId, emit, notify, refund } from './state.js';
-import { W, rebuildPaths, markTerrainDirty } from '../world/world.js';
-import { buildFence, buildBuilding, buildFoliage, getPoopGeo } from '../models/props.js';
+import { W, rebuildPaths, markTerrainDirty, markCells, heightAt } from '../world/world.js';
+import { buildFence, buildBuilding, getPoopGeo } from '../models/props.js';
+import { addPlant, removePlant } from '../models/plants.js';
+import { sfx } from '../audio/audio.js';
 import { SPECIES, FOLIAGE, BUILDINGS, PRICES, BIOMES } from '../data/defs.js';
 import { matVC } from '../core/mats.js';
 import { clamp } from '../core/geom.js';
@@ -39,7 +41,7 @@ export function paintTile(k, t) {
   grid.terrain[k] = t;
   if (t === T.WATER) {
     const i = k % N, j = (k / N) | 0;
-    for (const f of [...G.foliage]) if (f.type !== 'reeds' && toI(f.x) === i && toJ(f.z) === j) removeFoliage(f);
+    for (const f of [...G.foliage]) if (f.type !== 'reeds' && f.type !== 'lotus' && toI(f.x) === i && toJ(f.z) === j) removeFoliage(f);
   }
   markTerrainDirty();
   return true;
@@ -69,7 +71,7 @@ export function canHabitat(i0, j0, i1, j1) {
 
 export function createHabitat(i0, j0, i1, j1, o = {}) {
   const h = {
-    id: o.id ?? newId(), name: o.name || '栖息地 ' + (G.habitats.length + 1), i0, j0, i1, j1,
+    id: o.id ?? newId(), name: o.name || '栖息地 ' + (G.habitats.length + 1), style: o.style || 'wood', i0, j0, i1, j1,
     gate: null, gateKey: '', mesh: null, poops: [], view: [], stats: null, avgWelfare: 0,
   };
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) grid.hab[idx(i, j)] = h.id;
@@ -115,6 +117,7 @@ export function refreshHabitat(h, force = false) {
   if (key !== h.gateKey || force || !h.mesh) {
     h.gateKey = key;
     if (h.mesh) { W.scene.remove(h.mesh); h.mesh.geometry.dispose(); }
+    markCells();
     const edges = [];
     for (const [i, j, di, dj] of boundary(h)) {
       const cx = tileX(i), cz = tileZ(j);
@@ -122,7 +125,7 @@ export function refreshHabitat(h, force = false) {
       if (dj !== 0) edges.push({ x1: cx - 1, z1: cz + dj, x2: cx + 1, z2: cz + dj, gate });
       else edges.push({ x1: cx + di, z1: cz - 1, x2: cx + di, z2: cz + 1, gate });
     }
-    h.mesh = buildFence(edges);
+    h.mesh = buildFence(edges, h.style);
     h.mesh.userData.habitat = h;
     W.scene.add(h.mesh);
   }
@@ -130,7 +133,7 @@ export function refreshHabitat(h, force = false) {
 
 export function removeHabitat(h) {
   const animals = G.animals.filter((a) => a.hab === h.id);
-  if (animals.length) { notify('请先移走栖息地里的动物', '⚠️', 'bad'); return false; }
+  if (animals.length) { notify('请先移走栖息地里的动物', 'bang', 'bad'); return false; }
   for (const b of [...G.buildings.values()]) if (b.hab === h.id) removeBuilding(b, 0.5);
   for (let j = h.j0; j <= h.j1; j++) for (let i = h.i0; i <= h.i1; i++) grid.hab[idx(i, j)] = -1;
   for (const f of G.foliage) if (f.hab === h.id) f.hab = -1;
@@ -182,7 +185,7 @@ export function computeStats(h) {
     fol[b] = (fol[b] || 0) + 1;
     if (f.type === 'bamboo') bamboo++;
   }
-  const bs = { feeder: [], trough: [], shelter: [], toy: [], log: [] };
+  const bs = { feeder: [], trough: [], shelter: [], toy: [], log: [], mud: [], slide: [] };
   for (const b of G.buildings.values()) if (b.hab === h.id && bs[b.type]) bs[b.type].push(b);
   const animals = G.animals.filter((a) => a.hab === h.id);
   const bySp = {};
@@ -233,7 +236,7 @@ export function evalAnimal(a, h, st) {
   if (n < g0) { f.social = 0.35 + (0.65 * (n - 1)) / Math.max(1, g0 - 1); tips.social = `喜欢 ${g0}~${g1} 只一起生活`; }
   else if (n > g1) { f.social = Math.max(0.3, 1 - (n - g1) * 0.15); tips.social = `群体过大（上限 ${g1}）`; }
   else f.social = 1;
-  f.enrich = st.toy.length + st.log.length > 0 ? 1 : (sp.swim && st.water > 0 ? 0.7 : 0.4);
+  f.enrich = st.toy.length + st.log.length + st.mud.length + st.slide.length > 0 ? 1 : (sp.swim && st.water > 0 ? 0.7 : 0.4);
   if (f.enrich < 1) tips.enrich = '放置丰容玩具或攀爬架';
   f.hygiene = clamp(1 - h.poops.length / (st.animals.length * 2 + 3), 0, 1);
   if (f.hygiene < 0.7) tips.hygiene = '粪便太多，需要饲养员清理';
@@ -247,7 +250,9 @@ export function evalAnimal(a, h, st) {
   // 捕食者恐惧
   let fear = 1;
   if (sp.diet === 'herb') for (const s of Object.keys(st.bySp)) if (SPECIES[s].diet === 'carn') { fear = 0.45; tips.fear = `与捕食者（${SPECIES[s].name}）同住，非常害怕`; }
-  return { score: clamp(score * fear * 100, 0, 100), f, tips };
+  const extra = (a.bond || 0) * 0.06 - (a.sick ? 28 : 0);
+  if (a.sick) tips.sick = '生病了，需要诊治';
+  return { score: clamp(score * fear * 100 + extra, 0, 100), f, tips };
 }
 
 // ---------- 建筑 ----------
@@ -258,6 +263,7 @@ export function canBuilding(type, i, j) {
   if (grid.occ[k] >= 0) return { ok: false, reason: '已被占用' };
   if (grid.path[k]) return { ok: false, reason: '不能放在道路上' };
   if (isWater(k)) return { ok: false, reason: '不能放在水上' };
+  if (def.place === 'any') return { ok: true, rot: 0 };
   if (def.place === 'hab') {
     if (grid.hab[k] < 0) return { ok: false, reason: '必须放在栖息地内' };
     return { ok: true, rot: 0 };
@@ -294,13 +300,30 @@ function getGlow() {
   glowTex = new THREE.CanvasTexture(cv);
   return glowTex;
 }
+let poolTex = null;
+function getPool() {
+  if (poolTex) return poolTex;
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d'), im = g.createImageData(128, 128);
+  for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) { const d = Math.min(1, Math.hypot(x - 63.5, y - 63.5) / 63), v = Math.pow(1 - d, 2.4) * 255, k = (y * 128 + x) * 4; im.data[k] = v; im.data[k + 1] = v * 0.78; im.data[k + 2] = v * 0.5; im.data[k + 3] = 255; }
+  g.putImageData(im, 0, 0); return (poolTex = new THREE.CanvasTexture(cv));
+}
+// 离镜头最近的几盏灯使用真实点光源
+const LP = [];
+export function updateLampLights(c, night) {
+  if (!LP.length) for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xffb468, 0, 11, 1.5); W.scene.add(l); LP.push(l); }
+  if (night < 0.05) { for (const l of LP) l.intensity = 0; return; }
+  const near = []; for (const b of G.buildings.values()) if (b.lightAt) near.push([Math.hypot(b.lightAt[0] - c.x, b.lightAt[2] - c.z), b]); near.sort((p, q) => p[0] - q[0]);
+  LP.forEach((l, i) => { const n = near[i]; if (!n || n[0] > 45) { l.intensity = 0; return; } l.position.set(...n[1].lightAt); l.intensity = night * 17; });
+}
 const lampGlowMat = new THREE.SpriteMaterial({ map: null, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0 });
-const poolMat = new THREE.MeshBasicMaterial({ color: 0xffc070, blending: THREE.AdditiveBlending, transparent: true, opacity: 0, depthWrite: false });
+const poolMat = new THREE.MeshBasicMaterial({ color: 0xffb060, blending: THREE.AdditiveBlending, transparent: true, opacity: 0, depthWrite: false, fog: false });
 export function updateLamps(night) {
-  lampGlowMat.opacity = night * 0.9;
-  poolMat.opacity = night * 0.22;
+  lampGlowMat.opacity = night * 0.55;
+  if (!poolMat.map) { poolMat.map = getPool(); poolMat.needsUpdate = true; }
+  poolMat.opacity = night * 0.5;
 }
 
+export function setFenceStyle(h, st) { h.style = st; refreshHabitat(h, true); }
 export function placeBuilding(type, i, j, o = {}) {
   const chk = canBuilding(type, i, j);
   const def = BUILDINGS[type];
@@ -315,17 +338,20 @@ export function placeBuilding(type, i, j, o = {}) {
   built.group.userData.building = b;
   W.scene.add(built.group);
   if (built.light) {
+    const [lx, ly, lz] = built.light, cs = Math.cos(b.rot), sn = Math.sin(b.rot); b.lightAt = [tileX(i) + lx * cs + lz * sn, ly, tileZ(j) - lx * sn + lz * cs];
     if (!lampGlowMat.map) lampGlowMat.map = getGlow();
     const s = new THREE.Sprite(lampGlowMat);
     s.position.set(...built.light);
     s.scale.set(2.2, 2.2, 2.2);
     built.group.add(s);
-    const pool = new THREE.Mesh(new THREE.CircleGeometry(3.2, 24), poolMat);
+    const pool = new THREE.Mesh(new THREE.CircleGeometry(built.pool || 2.6, 28), poolMat);
     pool.rotation.x = -Math.PI / 2;
-    pool.position.y = 0.13;
+    pool.position.y = 0.05;
+    pool.renderOrder = 1; pool.raycast = () => {}; s.raycast = () => {};
     built.group.add(pool);
   }
   grid.occ[idx(i, j)] = b.id;
+  markCells();
   G.buildings.set(b.id, b);
   if (type === 'bench') b.seat = 0;
   updateLevel(b);
@@ -343,6 +369,7 @@ export function updateLevel(b) {
 export function removeBuilding(b, refundFrac = 0.5) {
   W.scene.remove(b.mesh);
   grid.occ[idx(b.i, b.j)] = -1;
+  markCells();
   G.buildings.delete(b.id);
   refund(Math.floor(BUILDINGS[b.type].price * refundFrac));
   if (b.hab >= 0) { const h = habById(b.hab); if (h) computeStats(h); }
@@ -358,7 +385,8 @@ export function canFoliage(type, x, z) {
   const k = idx(i, j);
   if (grid.path[k]) return { ok: false, reason: '不能种在道路上' };
   if (grid.occ[k] >= 0) return { ok: false, reason: '有建筑占用' };
-  if (isWater(k) && type !== 'reeds') return { ok: false, reason: '不能种在水中' };
+  if (FOLIAGE[type].water && !isWater(k)) return { ok: false, reason: '只能种在水里' };
+  if (isWater(k) && type !== 'reeds' && type !== 'lotus') return { ok: false, reason: '不能种在水中' };
   if (grid.hab[k] < 0) {
     // 栖息地外侧紧贴围栏处避免穿模
   }
@@ -366,19 +394,13 @@ export function canFoliage(type, x, z) {
 }
 export function placeFoliage(type, x, z, o = {}) {
   const f = { id: o.id ?? newId(), type, x, z, rot: o.rot ?? Math.random() * Math.PI * 2, s: o.s ?? 0.85 + Math.random() * 0.35, v: o.v ?? Math.floor(Math.random() * 3), hab: grid.hab[idx(toI(x), toJ(z))] };
-  const m = buildFoliage(type, f.v);
-  m.position.set(x, isWater(idx(toI(x), toJ(z))) ? -0.6 : 0, z);
-  m.rotation.y = f.rot;
-  m.scale.setScalar(f.s);
-  m.userData.foliage = f;
-  m.userData.pickRoot = m;
-  f.mesh = m;
-  W.scene.add(m);
+  const wet = isWater(idx(toI(x), toJ(z)));
+  addPlant(f, type, f.v, x, type === 'lotus' ? -0.57 : wet ? Math.max(-0.75, heightAt(x, z)) : 0, z, f.rot, f.s);
   G.foliage.push(f);
   return f;
 }
 export function removeFoliage(f) {
-  W.scene.remove(f.mesh);
+  removePlant(f);
   const i = G.foliage.indexOf(f);
   if (i >= 0) G.foliage.splice(i, 1);
 }

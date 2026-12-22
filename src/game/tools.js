@@ -5,13 +5,16 @@ import { grid, N, TILE, HALF, idx, inB, tileX, tileZ, toI, toJ, T, TERRAINS, isW
 import { G, emit, notify, spend, refund } from './state.js';
 import { SPECIES, FOLIAGE, BUILDINGS, PRICES } from '../data/defs.js';
 import { canPath, setPath, pathChanged, paintTile, rectNorm, canHabitat, createHabitat, habitatCost, removeHabitat, habitatAt, canBuilding, placeBuilding, removeBuilding, canFoliage, placeFoliage, removeFoliage, computeStats, habBounds } from './zoo.js';
-import { buildAnimal } from '../models/animals.js';
-import { buildBuilding, buildFoliage } from '../models/props.js';
+import { buildCreature, disposeCreature } from '../sculpt/creature.js';
+import { animate } from '../sculpt/anim.js';
+import { buildBuilding } from '../models/props.js';
+import { ghostFoliage, plantFromHit, plantPickList } from '../models/plants.js';
+import { sfx, cry } from '../audio/audio.js';
 import { matGhostOK, matGhostBad } from '../core/mats.js';
 import { Animal } from '../entities/animal.js';
 import { clamp } from '../core/geom.js';
 
-export const tool = { kind: 'select', item: null, brush: 1, sex: 'F', moving: null };
+export const tool = { kind: 'select', item: null, brush: 1, sex: 'F', moving: null, fence: 'wood' };
 let dom, tipEl;
 const ray = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
@@ -30,7 +33,7 @@ export function initTools(canvas, tooltip) {
   window.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointerleave', () => { tipEl.style.display = 'none'; });
   window.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT') return;
+    if (e.target.tagName === 'INPUT' || G.mode !== 'build') return;
     if (e.code === 'Escape') { setTool('select'); emit('select', null); }
     if (e.code === 'KeyR' && tool.kind === 'building') { tool.rot = ((tool.rot || 0) + Math.PI / 2) % (Math.PI * 2); refreshPreview(); }
     if (e.code === 'BracketRight' || e.code === 'Equal') { tool.brush = Math.min(4, tool.brush + 1); emit('tool'); refreshPreview(); }
@@ -68,7 +71,7 @@ function setHL(tiles) {
   let n = 0;
   for (const t of tiles) {
     if (n >= N * N) break;
-    _m.makeTranslation(tileX(t.i), (t.y ?? 0.14), tileZ(t.j));
+    _m.makeTranslation(tileX(t.i), (t.y ?? 0.06), tileZ(t.j));
     hl.setMatrixAt(n, _m);
     hl.setColorAt(n, COL[t.c] || COL.ok);
     n++;
@@ -134,6 +137,7 @@ function onMove(e) {
 
 export function refreshPreview() {
   const h = hover;
+  if (G.mode !== 'build') { setHL([]); clearGhost(); tipEl.style.display = 'none'; return; }
   if (!h || !h.ok) { setHL([]); clearGhost(); tipEl.style.display = 'none'; return; }
   const k = tool.kind;
   if (k === 'select') {
@@ -163,7 +167,7 @@ export function refreshPreview() {
     return;
   }
   if (k === 'terrain') {
-    const tiles = brushTiles(h.i, h.j).map(([i, j]) => ({ i, j, c: 'ok', y: isWater(idx(i, j)) ? -0.2 : 0.14 }));
+    const tiles = brushTiles(h.i, h.j).map(([i, j]) => ({ i, j, c: 'ok', y: isWater(idx(i, j)) ? -0.1 : 0.06 }));
     setHL(tiles);
     const t = TERRAINS[tool.item];
     tip(`${t.name} · 笔刷 ${tool.brush}×${tool.brush}<br><b>$${t.price}</b>/格 · [ ] 调整笔刷`);
@@ -172,7 +176,7 @@ export function refreshPreview() {
   if (k === 'foliage') {
     const f = FOLIAGE[tool.item];
     const c = canFoliage(tool.item, h.x, h.z);
-    const g = makeGhost('f:' + tool.item, () => buildFoliage(tool.item, 0));
+    const g = makeGhost('f:' + tool.item, () => ghostFoliage(tool.item));
     g.position.set(h.x, 0, h.z);
     ghostOK(c.ok);
     setHL([]);
@@ -194,15 +198,15 @@ export function refreshPreview() {
   if (k === 'animal' || k === 'move') {
     const sp = SPECIES[k === 'move' ? tool.moving.species : tool.item];
     const hab = habitatAt(idx(h.i, h.j));
-    const g = makeGhost('a:' + (k === 'move' ? tool.moving.species : tool.item), () => buildAnimal(k === 'move' ? tool.moving.species : tool.item, 3, tool.sex).root);
+    const g = makeGhost('a:' + (k === 'move' ? tool.moving.species : tool.item) + tool.sex, () => { const r = buildCreature(k === 'move' ? tool.moving.species : tool.item, 3, tool.sex); if (r.fur) r.fur.visible = false; animate(r, { speed: 0, pose: 'stand', t: 1 }, 0.1); return r.root; });
     g.position.set(h.x, 0, h.z);
     ghostOK(!!hab);
     if (hab) {
       const tiles = [];
-      for (let j = hab.j0; j <= hab.j1; j++) for (let i = hab.i0; i <= hab.i1; i++) tiles.push({ i, j, c: 'ok', y: 0.1 });
+      for (let j = hab.j0; j <= hab.j1; j++) for (let i = hab.i0; i <= hab.i1; i++) tiles.push({ i, j, c: 'ok', y: 0.06 });
       setHL(tiles);
     } else setHL([]);
-    tip(hab ? (k === 'move' ? `把 ${tool.moving.name} 移到「${hab.name}」` : `${sp.name}（${tool.sex === 'M' ? '♂' : '♀'}）放入「${hab.name}」<br><b>$${sp.price.toLocaleString()}</b>${sp.cc ? ` · 🌿${sp.cc}` : ''}`) : '<span class="r">请点击一个栖息地</span>', !hab);
+    tip(hab ? (k === 'move' ? `把 ${tool.moving.name} 移到「${hab.name}」` : `${sp.name}（${tool.sex === 'M' ? '♂' : '♀'}）放入「${hab.name}」<br><b>$${sp.price.toLocaleString()}</b>${sp.cc ? ` · 保育点 ${sp.cc}` : ''}`) : '<span class="r">请点击一个栖息地</span>', !hab);
     return;
   }
   if (k === 'demolish') {
@@ -221,41 +225,39 @@ export function refreshPreview() {
 }
 
 // ---------- 拾取 ----------
+const _c0 = new THREE.Vector3(), _c1 = new THREE.Vector3();
+// 实体用包围球求交（蒙皮网格逐三角检测太慢），静态物体用真实射线
+function pickEntity() {
+  let best = null, bd = 1e9;
+  const test = (o, h, r, kind) => { _c0.set(o.x, (o.y || 0) + h * 0.5, o.z); const d2 = ray.ray.distanceSqToPoint(_c0); if (d2 < r * r) { const t = _c1.copy(_c0).sub(ray.ray.origin).dot(ray.ray.direction); if (t > 0 && t < bd) { bd = t; best = { kind, obj: o }; } } };
+  for (const a of G.animals) test(a, a.height * a.scale, Math.max(0.45, a.height * a.scale * 0.56), 'animal');
+  for (const g of G.guests) if (g.rig.root.visible) test(g, 1.6 * g.rig.root.scale.x, 0.75, 'guest');
+  for (const s of G.staff) test(s, 1.6, 0.8, 'staff');
+  for (const n of G.npcs) if (n.visible) test(n, 1.6, 0.9, 'npc');
+  return best && { ...best, dist: bd };
+}
 export function pick(e, tileHab = true) {
   updateRay(e);
-  const list = [];
-  for (const a of G.animals) list.push(a.rig.root);
-  for (const g of G.guests) if (g.rig.root.visible) list.push(g.rig.root);
-  for (const s of G.staff) list.push(s.rig.root);
+  const ent = pickEntity(), list = [];
   for (const b of G.buildings.values()) list.push(b.mesh);
-  for (const f of G.foliage) list.push(f.mesh);
   for (const h of G.habitats) if (h.mesh) list.push(h.mesh);
-  const hits = ray.intersectObjects(list, true);
-  for (const it of hits) {
+  list.push(...plantPickList());
+  for (const it of ray.intersectObjects(list, true)) {
     if (it.object.isSprite) continue;
+    if (ent && ent.dist < it.distance + 1.5) return ent;
+    const f = it.object.userData.batch && plantFromHit(it);
+    if (f) return { kind: 'foliage', obj: f };
     let o = it.object;
-    while (o) {
-      if (o.userData.entity) return { kind: entityKind(o.userData.entity), obj: o.userData.entity };
-      if (o.userData.building) return { kind: 'building', obj: o.userData.building };
-      if (o.userData.foliage) return { kind: 'foliage', obj: o.userData.foliage };
-      if (o.userData.habitat) return { kind: 'habitat', obj: o.userData.habitat };
-      o = o.parent;
-    }
+    while (o) { if (o.userData.building) return { kind: 'building', obj: o.userData.building }; if (o.userData.habitat) return { kind: 'habitat', obj: o.userData.habitat }; o = o.parent; }
   }
+  if (ent) return ent;
   const h = tileHab ? updateRay(e) : null;
-  if (h && h.ok) {
-    const hab = habitatAt(idx(h.i, h.j));
-    if (hab) return { kind: 'habitat', obj: hab };
-  }
+  if (h && h.ok) { const hab = habitatAt(idx(h.i, h.j)); if (hab) return { kind: 'habitat', obj: hab }; }
   return null;
-}
-function entityKind(e) {
-  const n = e.constructor.name;
-  return n === 'Animal' ? 'animal' : n === 'Guest' ? 'guest' : 'staff';
 }
 
 function onDown(e) {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || G.mode !== 'build') return;
   lastMouse = { x: e.clientX, y: e.clientY };
   hover = updateRay(e);
   const k = tool.kind;
@@ -286,17 +288,18 @@ function onUp(e) {
     const tiles = lineTiles(drag.start, [h.i, h.j]).map(([i, j]) => idx(i, j)).filter((t) => canPath(t).ok);
     if (tiles.length && spend(tiles.length * PRICES.path, 'build')) {
       for (const t of tiles) setPath(t, true);
-      pathChanged();
+      pathChanged(); sfx('build');
     }
   }
   if (k === 'habitat' && h && h.ok) {
     const [i0, j0, i1, j1] = rectNorm(drag.start, [h.i, h.j]);
     const c = canHabitat(i0, j0, i1, j1);
-    if (!c.ok) notify(c.reason, '⚠️', 'bad');
+    if (!c.ok) notify(c.reason, 'bang', 'bad');
     else if (spend(habitatCost(i0, j0, i1, j1), 'build')) {
-      const hab = createHabitat(i0, j0, i1, j1);
-      if (!hab.gate) notify(`「${hab.name}」还没有连接道路，饲养员和游客无法到达。让栖息地一边紧贴道路即可自动生成大门`, '🚧', 'info');
-      else notify(`建成「${hab.name}」！接下来绘制地形、种植植物，再领养动物`, '✅', 'good');
+      const hab = createHabitat(i0, j0, i1, j1, { style: tool.fence });
+      sfx('build');
+      if (!hab.gate) notify(`「${hab.name}」还没有连接道路，饲养员和游客无法到达。让栖息地一边紧贴道路即可自动生成大门`, 'fence', 'info');
+      else notify(`建成「${hab.name}」！接下来绘制地形、种植植物，再领养动物`, 'check', 'good');
       emit('select', { kind: 'habitat', obj: hab });
     }
   }
@@ -322,7 +325,7 @@ function paintAt(h) {
   for (const [i, j] of brushTiles(h.i, h.j)) {
     const k = idx(i, j);
     if (grid.terrain[k] === t) continue;
-    if (G.money < price) { notify('资金不足', '💸', 'bad'); break; }
+    if (G.money < price) { notify('资金不足', 'coin', 'bad'); break; }
     if (paintTile(k, t)) { G.money -= price; G.fin.build += price; changed = true; }
   }
   if (changed) emit('money');
@@ -332,18 +335,19 @@ function tryFoliage(h) {
   const c = canFoliage(tool.item, h.x, h.z);
   if (!c.ok) return;
   if (!spend(FOLIAGE[tool.item].price, 'build')) return;
-  placeFoliage(tool.item, h.x, h.z);
+  placeFoliage(tool.item, h.x, h.z); sfx('plant');
   const hab = habitatAt(idx(h.i, h.j));
   if (hab) computeStats(hab);
 }
 
 function tryBuilding(h) {
   const c = canBuilding(tool.item, h.i, h.j);
-  if (!c.ok) { notify(c.reason, '⚠️', 'bad'); return; }
+  if (!c.ok) { notify(c.reason, 'bang', 'bad'); return; }
   if (!spend(BUILDINGS[tool.item].price, 'build')) return;
   const b = placeBuilding(tool.item, h.i, h.j, { rot: BUILDINGS[tool.item].place === 'hab' ? tool.rot || 0 : undefined });
   clearGhost();
   refreshPreview();
+  sfx('build'); emit('built', b);
   return b;
 }
 
@@ -366,21 +370,22 @@ function landPoint(hab, x, z, swim) {
 function tryAnimal(h) {
   const sp = SPECIES[tool.item];
   const hab = habitatAt(idx(h.i, h.j));
-  if (!hab) { notify('动物必须放进栖息地里', '⚠️', 'bad'); return; }
+  if (!hab) { notify('动物必须放进栖息地里', 'bang', 'bad'); return; }
   const lock = animalLocked(tool.item);
-  if (lock) { notify(lock, '🔒', 'bad'); return; }
-  if (G.cc < sp.cc) { notify(`保育点数不足（需要 🌿${sp.cc}）`, '🌿', 'bad'); return; }
+  if (lock) { notify(lock, 'lock', 'bad'); return; }
+  if (G.cc < sp.cc) { notify(`保育点数不足（需要 ${sp.cc}）`, 'leaf', 'bad'); return; }
   const b = habBounds(hab, 0.7);
   const p = landPoint(hab, clamp(h.x, b.x0, b.x1), clamp(h.z, b.z0, b.z1), sp.swim);
-  if (!p) { notify('栖息地里没有陆地', '⚠️', 'bad'); return; }
+  if (!p) { notify('栖息地里没有陆地', 'bang', 'bad'); return; }
   if (!spend(sp.price, 'animals')) return;
   G.cc -= sp.cc;
   const a = new Animal({ species: tool.item, sex: tool.sex, hab: hab.id, x: p.x, z: p.z });
   G.animals.push(a);
-  a.emote.show(sp.icon, 2.5);
+  a.emote.show('heart', 2.5); cry(a.species, a.x, a.z);
   computeStats(hab);
   emit('animals');
-  notify(`${sp.icon} ${a.name}（${a.sex === 'M' ? '♂' : '♀'}${sp.name}）来到了「${hab.name}」`, '🎉', 'good', a);
+  notify(`${a.name}（${a.sex === 'M' ? '雄' : '雌'}${sp.name}）来到了「${hab.name}」${a.morph ? '，毛色非常罕见！' : ''}`, 'paw', 'good', a);
+  if (a.morph) { G.stats.morphs++; emit('morph', a); }
 }
 
 function tryMove(h) {
@@ -396,13 +401,13 @@ function tryMove(h) {
   a.state = 'idle'; a.timer = 1;
   if (old) computeStats(old);
   computeStats(hab);
-  notify(`${a.name} 搬进了「${hab.name}」`, '🚚', 'good');
+  notify(`${a.name} 搬进了「${hab.name}」`, 'truck', 'good');
   setTool('select');
   emit('select', { kind: 'animal', obj: a });
 }
 
 function demolish(p) {
-  if (p.kind === 'building') { removeBuilding(p.obj, 0.5); return true; }
+  if (p.kind === 'building') { if (p.obj.type === 'statue') { notify('这座雕像不能拆', 'heart', 'info'); return true; } const ruin = p.obj.type === 'ruin'; removeBuilding(p.obj, 0.5); sfx('build'); if (ruin) emit('ruin', p.obj); return true; }
   if (p.kind === 'foliage') { const hab = p.obj.hab; removeFoliage(p.obj); refund(Math.floor(FOLIAGE[p.obj.type].price * 0.5)); if (hab >= 0) { const h = G.habitats.find((x) => x.id === hab); if (h) computeStats(h); } return true; }
   if (p.kind === 'habitat') {
     const h = p.obj;
@@ -411,6 +416,6 @@ function demolish(p) {
     emit('select', null);
     return true;
   }
-  if (p.kind === 'animal') { notify('请在动物信息面板中出售或放归动物', 'ℹ️'); return true; }
+  if (p.kind === 'animal') { notify('请在动物信息面板中出售或放归动物', 'help'); return true; }
   return false;
 }
